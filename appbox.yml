@@ -1,0 +1,135 @@
+app:
+  display_name: "Uptime Kuma"
+  publisher: "louislam"
+  description: |
+    Uptime Kuma is a self-hosted monitoring tool similar to Uptime Robot. It provides a modern dashboard for tracking the availability of your services with rich notification support.
+
+    ## Features
+
+    - Monitor uptime for HTTP(s), TCP, HTTP(s) Keyword, Ping, DNS, and more
+    - Notifications via Telegram, Discord, Gotify, Slack, Pushover, Email, and 90+ services
+    - Fast, reactive UI with real-time status updates
+    - Multi-language support
+    - Status pages with custom domain support
+    - Proxy and certificate monitoring for HTTPS endpoints
+
+    ## Ideal For
+
+    - Monitoring personal or team infrastructure without a third-party service
+    - Self-hosters who want a lightweight, all-in-one uptime dashboard
+    - Users who need flexible alerting across many notification channels
+  short_description: "A self-hosted monitoring tool like Uptime Robot"
+  icon: icon.png
+  categories:
+    - "Communication"
+  devsite: "https://github.com/louislam/uptime-kuma"
+  source_repo: "https://github.com/louislam/uptime-kuma"
+
+image:
+  name: "uptime-kuma"
+  version: "2"
+  tag: "2"
+
+container:
+  cmd: null
+  user: null
+  group_add: null
+  memory: 1
+  memory_swap: 0
+  memory_reservation: 0
+  cpus: 0
+  init: false
+  cap_add: null
+  cap_drop: null
+  shm_size: null
+  pids_limit: null
+
+networking:
+  subdomain: "uptime-kuma"
+  is_web_app: true
+  requires_domain: true
+  ssl: true
+  multiple_domains: false
+  tcp_passthrough: false
+
+behavior:
+  app_slots: 1
+  expect_callback: true
+  callback_requires_auth: false
+  restart_text: null
+  can_update: true
+  update_text: null
+  allow_downgrade: false
+  ssl_restart: false
+
+install:
+  pre_description: "Choose a username and password for your Uptime Kuma admin account."
+  post_description: "Your monitoring dashboard is ready. Log in with the credentials you chose during installation."
+  custom_description: null
+
+ports:
+  tcp:
+    range: null
+    dynamic: 0
+  udp:
+    range: null
+    dynamic: 0
+  combined:
+    range: null
+    dynamic: 0
+
+volumes:
+  - source: "data"
+    destination: "/app/data"
+    permissions: "rw"
+    uid: 1000
+
+env:
+  - key: VIRTUAL_PORT
+    value: "3001"
+    template_type: none
+  - key: UPTIME_KUMA_HOST
+    value: "0.0.0.0"
+    template_type: none
+  - key: UPTIME_KUMA_PORT
+    value: "3001"
+    template_type: none
+
+custom_fields:
+  USERNAME:
+    label: "Admin Username"
+    type: dynamicText
+    width: 6
+    default_value: "admin"
+    template_type: none
+    validate:
+      - required
+      - alphanumeric
+      - { minLength: 3 }
+    params: {}
+
+  PASSWORD:
+    label: "Admin Password"
+    type: complexPassword
+    width: 6
+    default_value: null
+    template_type: password
+    validate:
+      - required
+      - complexPassword
+    params: {}
+
+  LOGIN_URL:
+    label: "Login URL"
+    type: externalURL
+    width: 12
+    default_value: "https://%DOMAIN.DOMAIN%/"
+    template_type: instance
+    validate: []
+    params: {}
+
+advanced:
+  devices: []
+  ulimits: []
+  sysctls: []
+  chains: []

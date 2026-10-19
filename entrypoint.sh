@@ -89,6 +89,9 @@ send_pending_callback() {
 }
 
 if [[ ! -f "${CONFIG_FLAG}" ]]; then
+    # Pending first: a container that stops before CONFIG_FLAG exists still
+    # sends the callback on its next start.
+    touch "${CALLBACK_PENDING_FLAG}"
     touch "${CONFIG_FLAG}"
 
     if [[ ! -f "${DATA_DB}" ]]; then
@@ -114,8 +117,6 @@ if [[ ! -f "${CONFIG_FLAG}" ]]; then
         echo "Upgrade detected: existing data found at ${DATA_DB}"
         echo "Skipping user creation."
     fi
-
-    touch "${CALLBACK_PENDING_FLAG}"
 fi
 
 if [[ -f "${CALLBACK_PENDING_FLAG}" ]]; then

@@ -18,11 +18,18 @@ It is based on the Appbox example app pattern and configured for Uptime Kuma v2.
 2. Upgrade (`/app/data/kuma.db` exists, `/etc/app_configured` missing): skips admin creation and continues.
 3. Restart (`/etc/app_configured` exists): starts directly.
 
-After setup, it posts the Appbox install callback to:
+On the first boot of an image it marks the Appbox installed callback as pending and
+`appbox-installed-callback` sends it in the background once Uptime Kuma answers:
 
 - `https://api.cylo.net/v1/apps/installed/${INSTANCE_ID}`
 
-For local development only, set `SKIP_APPBOX_CALLBACK=1` to avoid waiting on the callback loop.
+Uptime Kuma starts whether or not the callback is accepted. Network errors, 408, 429
+and 5xx are retried with backoff; any other status (for example 401 when the instance
+is no longer waiting for a callback) is logged once and not retried.
+
+For local development, set `SKIP_APPBOX_CALLBACK=1` to skip the callback.
+`tests/test-installed-callback.sh` tests the helper and the entrypoint against a local
+mock API (bash, curl and python3; no Docker).
 
 ## Local test
 

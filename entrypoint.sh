@@ -6,6 +6,9 @@ CONFIG_FLAG="/etc/app_configured"
 DATA_DB="/app/data/kuma.db"
 APP_USER="1000:1000"
 LOCAL_URL="http://localhost:3001"
+READY_URL="${LOCAL_URL}/api/entry-page"
+CALLBACK_PENDING_FLAG="/etc/appbox_callback_pending"
+CALLBACK_HELPER="/usr/local/bin/appbox-installed-callback"
 
 wait_for_http() {
     local url="$1"
@@ -70,25 +73,19 @@ socket.on('connect_error', (err) => {
     return 1
 }
 
-callback_installed() {
-    if [[ "${SKIP_APPBOX_CALLBACK:-0}" == "1" ]]; then
-        echo "Skipping Appbox callback because SKIP_APPBOX_CALLBACK=1"
-        return 0
+# Send the pending installed callback once the app answers. This runs in the
+# background: the API rejects a callback for an instance that is no longer
+# waiting for one (401 after a migration or after the platform called back),
+# and waiting for it in front of `exec` used to keep Uptime Kuma down.
+send_pending_callback() {
+    set +e
+
+    if ! wait_for_http "${READY_URL}" 150 2; then
+        echo "WARNING: Uptime Kuma did not answer ${READY_URL}; sending the installed callback anyway."
     fi
 
-    local callback_url="https://api.cylo.net/v1/apps/installed/${INSTANCE_ID}"
-    local headers=(
-        -H "Accept: application/json"
-        -H "Content-Type:application/json"
-    )
-
-    if [[ -n "${CALLBACK_TOKEN:-}" ]]; then
-        headers+=(-H "Authorization: Bearer ${CALLBACK_TOKEN}")
-    fi
-
-    until curl -fsS -o /dev/null "${headers[@]}" -X POST "${callback_url}"; do
-        sleep 5
-    done
+    "${CALLBACK_HELPER}"
+    rm -f "${CALLBACK_PENDING_FLAG}"
 }
 
 if [[ ! -f "${CONFIG_FLAG}" ]]; then
@@ -118,7 +115,11 @@ if [[ ! -f "${CONFIG_FLAG}" ]]; then
         echo "Skipping user creation."
     fi
 
-    callback_installed
+    touch "${CALLBACK_PENDING_FLAG}"
+fi
+
+if [[ -f "${CALLBACK_PENDING_FLAG}" ]]; then
+    send_pending_callback &
 fi
 
 exec gosu "${APP_USER}" "$@"

@@ -6,8 +6,9 @@ RUN apt-get update && \
 
 ADD entrypoint.sh /entrypoint.sh
 ADD moduser.sh /moduser.sh
+COPY appbox-installed-callback /usr/local/bin/appbox-installed-callback
 
-RUN chmod +x /entrypoint.sh /moduser.sh
+RUN chmod +x /entrypoint.sh /moduser.sh /usr/local/bin/appbox-installed-callback
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["node", "server/server.js"]

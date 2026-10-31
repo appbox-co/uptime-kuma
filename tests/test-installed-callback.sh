@@ -229,7 +229,7 @@ entrypoint_case() {
         -e 's|^exec gosu "${APP_USER}" "$@"$|exec "$@"|' \
         "${entrypoint}" >"${sandbox}"
     chmod +x "${sandbox}"
-    if ! grep -q '^exec "\$@"$' "${sandbox}" || grep -q 'gosu' "${sandbox}"; then
+    if ! grep -q '^exec "\$@"$' "${sandbox}" || grep -v '^[[:space:]]*#' "${sandbox}" | grep -q 'gosu'; then
         fail "entrypoint ${state}: could not sandbox gosu and the final exec"
         stop_mock
         return

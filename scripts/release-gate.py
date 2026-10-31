@@ -163,7 +163,16 @@ def login(name, password):
     return p.stdout.strip() if p.returncode == 0 else 'error'
 
 
-def wait_ready(name, password):
+def processes(name):
+    # The slim base image has no ps; docker top lists the container's
+    # processes (the builder runs Docker without user namespaces) and needs a
+    # pid column. Uptime Kuma renames its process to "uptime-kuma".
+    return [line.split() for line in command(['docker', 'top', name, '-o', 'pid,uid,comm']).splitlines()[1:]]
+
+
+def wait_ready(name, password, candidate=True):
+    # A candidate first runs a temporary Uptime Kuma for setup; wait until the
+    # entrypoint has exec'd the real one (and written the setup marker).
     deadline = time.monotonic() + 600
     while time.monotonic() < deadline:
         state = command(['docker', 'inspect', '--format', '{{.State.Status}}', name])
@@ -171,7 +180,9 @@ def wait_ready(name, password):
             raise RuntimeError(name + ' state=' + state)
         page = subprocess.run(['docker', 'exec', name, 'curl', '-sf', 'http://localhost:3001/api/entry-page'],
                               capture_output=True, text=True).stdout
-        if '"entryPage"' in page and login(name, password) == 'ok':
+        finished = not candidate or (
+            not any(row[-1] == 'entrypoint.sh' for row in processes(name)) and has_marker(name))
+        if '"entryPage"' in page and finished and login(name, password) == 'ok':
             return
         time.sleep(3)
     raise RuntimeError(name + ' failed readiness/login within 600 seconds')
@@ -198,12 +209,8 @@ def verify_runtime(name):
     version = command(['docker', 'exec', name, 'node', '-p', 'require("/app/package.json").version'])
     if version != KUMA_VERSION:
         raise RuntimeError('Unexpected Uptime Kuma version ' + version)
-    # The slim base image has no ps; docker top lists the container's
-    # processes (the builder runs Docker without user namespaces) and needs a
-    # pid column.
-    rows = [line.split() for line in command(['docker', 'top', name, '-o', 'pid,uid,comm']).splitlines()[1:]]
-    node = [row for row in rows if row[-1:] == ['node']]
-    if not node or any(row[1] != '1000' for row in node):
+    kuma = [row for row in processes(name) if row[-1] in ('uptime-kuma', 'node')]
+    if not kuma or any(row[1] != '1000' for row in kuma):
         raise RuntimeError('Uptime Kuma is not running as UID 1000')
     print('PASS runtime: Uptime Kuma ' + version + ' running as UID 1000', flush=True)
 
@@ -260,7 +267,7 @@ def main():
     # once and marks it without creating another.
     data = volume('upgrade')
     old = launch('baseline', old_id, data, BASELINE_PASSWORD)
-    wait_ready(old, BASELINE_PASSWORD)
+    wait_ready(old, BASELINE_PASSWORD, candidate=False)
     command(['docker', 'stop', '-t', '30', old], timeout=STOP_TIMEOUT)
     if has_marker(data, is_volume=True):
         raise RuntimeError('The previous image wrote a setup marker')

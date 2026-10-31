@@ -199,10 +199,11 @@ def verify_runtime(name):
     if version != KUMA_VERSION:
         raise RuntimeError('Unexpected Uptime Kuma version ' + version)
     # The slim base image has no ps; docker top lists the container's
-    # processes (the builder runs Docker without user namespaces).
-    rows = [line.split() for line in command(['docker', 'top', name, '-eo', 'uid,comm']).splitlines()[1:]]
+    # processes (the builder runs Docker without user namespaces) and needs a
+    # pid column.
+    rows = [line.split() for line in command(['docker', 'top', name, '-o', 'pid,uid,comm']).splitlines()[1:]]
     node = [row for row in rows if row[-1:] == ['node']]
-    if not node or any(row[0] != '1000' for row in node):
+    if not node or any(row[1] != '1000' for row in node):
         raise RuntimeError('Uptime Kuma is not running as UID 1000')
     print('PASS runtime: Uptime Kuma ' + version + ' running as UID 1000', flush=True)
 

@@ -4,3 +4,4 @@
 .env.*
 tmp/
 dist/
+__pycache__/

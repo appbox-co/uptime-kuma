@@ -1,14 +1,16 @@
 #!/bin/bash
 
-set -x
+# No `set -x`: traced commands would put the installed-callback token and other
+# secrets in the container log.
 
 CONFIG_FLAG="/etc/app_configured"
-DATA_DB="/app/data/kuma.db"
+SETUP_MARKER="/app/data/.appbox_setup_done"
 APP_USER="1000:1000"
 LOCAL_URL="http://localhost:3001"
 READY_URL="${LOCAL_URL}/api/entry-page"
 CALLBACK_PENDING_FLAG="/etc/appbox_callback_pending"
 CALLBACK_HELPER="/usr/local/bin/appbox-installed-callback"
+KUMA_ADMIN="/usr/local/bin/appbox-kuma-admin"
 
 wait_for_http() {
     local url="$1"
@@ -26,50 +28,73 @@ wait_for_http() {
     done
 }
 
-setup_sqlite_database() {
-    wait_for_http "${LOCAL_URL}/setup-database-info" 90 2 || return 1
-
-    curl -fsS -o /dev/null \
-        -H "Content-Type: application/json" \
-        -X POST "${LOCAL_URL}/setup-database" \
-        --data '{"dbConfig":{"type":"sqlite"}}'
-}
-
-create_admin_user() {
-    local attempts=30
-    local sleep_seconds=2
+# Uptime Kuma 2 serves a database setup page until a database is chosen; its
+# /api/entry-page then answers {"type":"setup-database"}. Choose SQLite if it
+# asks, then wait for the main server.
+ensure_database() {
+    local attempts=90
     local i=0
+    local info page
 
     while [[ "${i}" -lt "${attempts}" ]]; do
-        node -e "
-const { io } = require('socket.io-client');
-const socket = io('${LOCAL_URL}', { reconnection: false, timeout: 30000 });
-
-socket.on('connect', () => {
-    socket.emit('setup', process.env.USERNAME, process.env.PASSWORD, (res) => {
-        if (!res.ok) {
-            console.error('Setup failed:', res.msg);
-        } else {
-            console.log('Admin user created successfully');
-        }
-        socket.disconnect();
-        process.exit(res.ok ? 0 : 1);
-    });
-});
-
-socket.on('connect_error', (err) => {
-    console.error('Socket connection failed:', err.message);
-    process.exit(1);
-});
-"
-        if [[ $? -eq 0 ]]; then
+        page=$(curl -sf "${READY_URL}" 2>/dev/null)
+        if [[ -n "${page}" && "${page}" != *'"setup-database"'* ]]; then
             return 0
         fi
 
+        info=$(curl -sf "${LOCAL_URL}/setup-database-info" 2>/dev/null)
+        if [[ "${info}" == *'"needSetup":true'* && "${info}" != *'"runningSetup":true'* ]]; then
+            curl -fsS -o /dev/null \
+                -H "Content-Type: application/json" \
+                -X POST "${LOCAL_URL}/setup-database" \
+                --data '{"dbConfig":{"type":"sqlite"}}' 2>/dev/null
+        fi
+
         i=$((i + 1))
-        sleep "${sleep_seconds}"
+        sleep 2
     done
 
+    echo "ERROR: Uptime Kuma did not finish starting"
+    return 1
+}
+
+# Create the admin account from USERNAME and PASSWORD. Returns 0 once Uptime
+# Kuma reports a user, made now or already there, and 1 otherwise. Only
+# Uptime Kuma's needSetup answer decides that an admin exists: a refused
+# setup while it still needs one means the account was rejected.
+ensure_admin_user() {
+    local attempts=30
+    local i=0
+    local result
+
+    while [[ "${i}" -lt "${attempts}" ]]; do
+        case "$("${KUMA_ADMIN}" need-setup 2>/dev/null)" in
+            false)
+                echo "Uptime Kuma already has an admin account, skipping admin creation"
+                return 0
+                ;;
+            true)
+                result=$("${KUMA_ADMIN}" setup 2>/dev/null)
+                if [[ "$("${KUMA_ADMIN}" need-setup 2>/dev/null)" == "false" ]]; then
+                    if [[ "${result}" == "ok" ]]; then
+                        echo "Admin user created successfully"
+                    else
+                        echo "Uptime Kuma has an admin account"
+                    fi
+                    return 0
+                fi
+                if [[ "${result}" == "rejected" ]]; then
+                    echo "ERROR: Uptime Kuma rejected the admin account and still has no admin"
+                    return 1
+                fi
+                ;;
+        esac
+
+        i=$((i + 1))
+        sleep 2
+    done
+
+    echo "ERROR: Uptime Kuma still has no admin account after ${attempts} attempts"
     return 1
 }
 
@@ -93,30 +118,34 @@ if [[ ! -f "${CONFIG_FLAG}" ]]; then
     # sends the callback on its next start.
     touch "${CALLBACK_PENDING_FLAG}"
     touch "${CONFIG_FLAG}"
+fi
 
-    if [[ ! -f "${DATA_DB}" ]]; then
-        echo "Fresh install detected, bootstrapping Uptime Kuma..."
+# Setup runs while the callback is pending and SETUP_MARKER is missing: on a
+# fresh install, after a restart part-way through it, after a failed attempt,
+# and once on the first update of an install made before the marker existed
+# (where it only finds the existing admin). Without an admin it fails closed:
+# no marker, no callback, and the container exits so Uptime Kuma is not left
+# serving its open setup page. Docker restarts it (unless-stopped) and setup
+# runs again.
+if [[ -f "${CALLBACK_PENDING_FLAG}" && ! -f "${SETUP_MARKER}" ]]; then
+    echo "Setting up Uptime Kuma..."
 
-        gosu "${APP_USER}" "$@" &
-        APP_PID=$!
+    gosu "${APP_USER}" "$@" &
+    APP_PID=$!
 
-        if ! setup_sqlite_database; then
-            echo "WARNING: Failed to initialize SQLite database via /setup-database."
-        fi
-
-        # After DB config, Kuma restarts into the main server process.
-        wait_for_http "${LOCAL_URL}/api/entry-page" 90 2 || true
-
-        if ! create_admin_user; then
-            echo "WARNING: Admin setup failed. Manual setup may be required."
-        fi
-
-        kill "${APP_PID}" 2>/dev/null || true
-        wait "${APP_PID}" 2>/dev/null || true
-    else
-        echo "Upgrade detected: existing data found at ${DATA_DB}"
-        echo "Skipping user creation."
+    if ensure_database && ensure_admin_user; then
+        gosu "${APP_USER}" touch "${SETUP_MARKER}"
     fi
+
+    kill "${APP_PID}" 2>/dev/null || true
+    wait "${APP_PID}" 2>/dev/null || true
+
+    if [[ ! -f "${SETUP_MARKER}" ]]; then
+        echo "ERROR: admin setup failed; the install is not reported as finished. It is retried on the next start."
+        exit 1
+    fi
+else
+    echo "Existing setup found, skipping admin creation"
 fi
 
 if [[ -f "${CALLBACK_PENDING_FLAG}" ]]; then

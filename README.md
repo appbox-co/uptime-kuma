@@ -12,14 +12,27 @@ It is based on the Appbox example app pattern and configured for Uptime Kuma v2.
 
 ## Runtime behavior
 
-`entrypoint.sh` supports three startup states:
+The first boot of an image marks the Appbox installed callback as pending. While
+it is pending and the persistent setup marker `/app/data/.appbox_setup_done` is
+missing, `entrypoint.sh` starts Uptime Kuma in the background, chooses SQLite if
+Uptime Kuma asks for a database, and makes sure the admin account exists.
+`appbox-kuma-admin` asks Uptime Kuma over its socket.io API (`needSetup`) whether
+a user exists and, if not, creates the admin from `USERNAME` and `PASSWORD`. The
+credentials come from the environment, so any characters `complexPassword`
+allows work.
 
-1. Fresh install (`/app/data/kuma.db` missing): starts app, creates admin via setup API, then restarts cleanly.
-2. Upgrade (`/app/data/kuma.db` exists, `/etc/app_configured` missing): skips admin creation and continues.
-3. Restart (`/etc/app_configured` exists): starts directly.
+- **Fresh install:** the admin is created and the marker written.
+- **First update of an install made before the marker existed:** Uptime Kuma
+  already has a user, so nothing is created and only the marker is written.
+- **Restart part-way through first boot:** setup runs again.
+- **Admin setup fails** (Uptime Kuma refuses the account or never answers): the
+  install fails closed. No marker is written, no callback is sent, the pending
+  flag stays and the container exits 1, so the setup page is never served.
+  Docker restarts it (`unless-stopped`) and setup runs again.
+- **Restart after setup:** Uptime Kuma starts directly.
 
-On the first boot of an image it marks the Appbox installed callback as pending and
-`appbox-installed-callback` sends it in the background once Uptime Kuma answers:
+`appbox-installed-callback` sends the pending callback in the background once
+Uptime Kuma answers:
 
 - `https://api.cylo.net/v1/apps/installed/${INSTANCE_ID}`
 
@@ -28,8 +41,11 @@ and 5xx are retried with backoff; any other status (for example 401 when the ins
 is no longer waiting for a callback) is logged once and not retried.
 
 For local development, set `SKIP_APPBOX_CALLBACK=1` to skip the callback.
-`tests/test-installed-callback.sh` tests the helper and the entrypoint against a local
-mock API (bash, curl and python3; no Docker).
+`tests/test-installed-callback.sh` tests the helper and the entrypoint (with a stub
+`appbox-kuma-admin`) against a local mock API (bash, curl and python3; no Docker).
+`scripts/release-gate.py <image>` is the builder release gate: fresh install with a
+special-character password, restart, upgrade from the previous release on the same
+volume, password reset, and a rejected admin that fails closed and is retried.
 
 ## Local test
 

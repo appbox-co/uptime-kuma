@@ -221,8 +221,8 @@ def expect_callbacks(name, log, count, settle=20):
             raise RuntimeError('Installed callback had the wrong path or token')
 
 
-def login(name, password):
-    p = subprocess.run(['docker', 'exec', '-i', '-u', '1000:1000', '-e', 'KUMA_USER=' + USERNAME, '-e', 'KUMA_PASS',
+def login(name, password, username=USERNAME):
+    p = subprocess.run(['docker', 'exec', '-i', '-u', '1000:1000', '-e', 'KUMA_USER=' + username, '-e', 'KUMA_PASS',
                         name, 'node', '-'], input=LOGIN, capture_output=True, text=True, timeout=60,
                        env={**os.environ, 'KUMA_PASS': password})
     return p.stdout.strip() if p.returncode == 0 else 'error'
@@ -235,7 +235,7 @@ def processes(name):
     return [line.split() for line in command(['docker', 'top', name, '-o', 'pid,uid,comm']).splitlines()[1:]]
 
 
-def wait_ready(name, password, candidate=True):
+def wait_ready(name, password, candidate=True, username=USERNAME):
     # A candidate first runs a temporary Uptime Kuma for setup; wait until the
     # entrypoint has exec'd the real one (and written the setup marker).
     deadline = time.monotonic() + 600
@@ -247,7 +247,7 @@ def wait_ready(name, password, candidate=True):
                               capture_output=True, text=True).stdout
         finished = not candidate or (
             not any(row[-1] == 'entrypoint.sh' for row in processes(name)) and has_marker(name))
-        if '"entryPage"' in page and finished and login(name, password) == 'ok':
+        if '"entryPage"' in page and finished and login(name, password, username) == 'ok':
             return
         time.sleep(3)
     raise RuntimeError(name + ' failed readiness/login within 600 seconds')
@@ -363,16 +363,17 @@ def main():
     command(['docker', 'stop', '-t', '30', fresh], timeout=STOP_TIMEOUT)
 
     # The same volume as an install that has not finished, with another owner:
-    # its admin must not be taken for the owner's.
+    # the admin it already has must not survive.
     command(['docker', 'run', '--rm', '--label', LABEL] + JOB_LABELS + ['-v', fresh_data + ':/app/data',
              '--entrypoint', 'sh', EXPECTED, '-c', 'rm ' + MARKER + ' && touch ' + INSTALL_PENDING])
     probe = SetupProbe(RUN + '-other')
     other = launch('other', EXPECTED, fresh_data, PASSWORD, '/tmp/gate-callback-other.log', username='someoneelse')
-    wait_exit(other, 1)
-    probe.finish('closed')
-    if has_marker(fresh_data, is_volume=True) or callbacks(other, '/tmp/gate-callback-other.log'):
-        raise RuntimeError("Another owner's admin finished the install")
-    print("PASS another owner's admin on a new install: container exited 1, no marker, no callback", flush=True)
+    wait_ready(other, PASSWORD, username='someoneelse')
+    probe.finish('closed', 'done')
+    if login(other, PASSWORD) != 'fail':
+        raise RuntimeError('An admin from before the install finished still logs in')
+    expect_callbacks(other, '/tmp/gate-callback-other.log', 1)
+    print('PASS unfinished install with another admin: only the owner logs in, exactly one callback', flush=True)
 
     # Killed during setup: the next start finishes it.
     probe = SetupProbe(RUN + '-interrupted')

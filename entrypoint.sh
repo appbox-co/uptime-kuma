@@ -138,7 +138,11 @@ fi
 if [[ -f "${CALLBACK_PENDING_FLAG}" && ! -f "${SETUP_MARKER}" ]]; then
     echo "Setting up Uptime Kuma..."
 
-    if [[ ! -e "${DATA_DIR}/kuma.db" && ! -e "${DATA_DIR}/db-config.json" ]]; then
+    if [[ -f "${INSTALL_PENDING}" ]]; then
+        # An earlier attempt did not finish. Uptime Kuma cannot resume a
+        # half-created database, so start again with a new one.
+        rm -f "${DATA_DIR}"/kuma.db* "${DATA_DIR}/db-config.json"
+    elif [[ ! -e "${DATA_DIR}/kuma.db" && ! -e "${DATA_DIR}/db-config.json" ]]; then
         touch "${INSTALL_PENDING}"
     fi
 

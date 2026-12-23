@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // appbox-kuma-admin — ask Uptime Kuma about, or create, its admin account
 //
-// Usage: appbox-kuma-admin need-setup | setup
+// Usage: appbox-kuma-admin need-setup | setup | login
 //   need-setup  prints "true" while Uptime Kuma has no user, "false" once it
 //               has one
 //   setup       creates the admin from USERNAME and PASSWORD in the
 //               environment and prints "ok", or "rejected" when Uptime Kuma
 //               refused the account (a weak password, or a user already
 //               exists)
+//   login       logs in with USERNAME and PASSWORD and prints "ok" or
+//               "rejected"
 // Exits 1 when Uptime Kuma does not answer within 30 s.
 //
 // Credentials come from the environment and never reach a command line.
@@ -43,6 +45,11 @@ socket.on('connect', () => {
         });
     } else if (mode === 'setup') {
         socket.emit('setup', process.env.USERNAME, process.env.PASSWORD, (res) => {
+            finish(res && res.ok ? 'ok' : 'rejected', 0);
+        });
+    } else if (mode === 'login') {
+        const login = { username: process.env.USERNAME, password: process.env.PASSWORD, token: '' };
+        socket.emit('login', login, (res) => {
             finish(res && res.ok ? 'ok' : 'rejected', 0);
         });
     } else {

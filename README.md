@@ -14,18 +14,22 @@ It is based on the Appbox example app pattern and configured for Uptime Kuma v2.
 
 The first boot of an image marks the Appbox installed callback as pending. While
 it is pending and the persistent setup marker `/app/data/.appbox_setup_done` is
-missing, `entrypoint.sh` starts Uptime Kuma in the background, chooses SQLite if
-Uptime Kuma asks for a database, and makes sure the admin account exists.
-`appbox-kuma-admin` asks Uptime Kuma over its socket.io API (`needSetup`) whether
-a user exists and, if not, creates the admin from `USERNAME` and `PASSWORD`. The
-credentials come from the environment, so any characters `complexPassword`
-allows work.
+missing, `entrypoint.sh` starts Uptime Kuma in the background on 127.0.0.1,
+chooses SQLite if Uptime Kuma asks for a database, and makes sure the admin
+account exists. `appbox-kuma-admin` asks Uptime Kuma over its socket.io API
+(`needSetup`) whether a user exists and, if not, creates the admin from
+`USERNAME` and `PASSWORD`. The credentials come from the environment, so any
+characters `complexPassword` allows work. Uptime Kuma listens on its public
+address only after setup is done.
 
-- **Fresh install:** the admin is created and the marker written.
+- **Fresh install:** the admin is created, logs in, and the marker is written.
+  `/app/data/.appbox_install_pending` marks the volume until then. A start that
+  finds it discards the unfinished database and sets up a new one.
 - **First update of an install made before the marker existed:** Uptime Kuma
   already has a user, so nothing is created and only the marker is written.
 - **Restart part-way through first boot:** setup runs again.
-- **Admin setup fails** (Uptime Kuma refuses the account or never answers): the
+- **Admin setup fails** (Uptime Kuma refuses the account, never answers, or has
+  an admin that `USERNAME` and `PASSWORD` do not log in): the
   install fails closed. No marker is written, no callback is sent, the pending
   flag stays and the container exits 1, so the setup page is never served.
   Docker restarts it (`unless-stopped`) and setup runs again.
@@ -44,8 +48,11 @@ For local development, set `SKIP_APPBOX_CALLBACK=1` to skip the callback.
 `tests/test-installed-callback.sh` tests the helper and the entrypoint (with a stub
 `appbox-kuma-admin`) against a local mock API (bash, curl and python3; no Docker).
 `scripts/release-gate.py <image>` is the builder release gate: fresh install with a
-special-character password, restart, upgrade from the previous release on the same
-volume, password reset, and a rejected admin that fails closed and is retried.
+special-character password, restart, a killed setup that finishes on the next start,
+an unfinished install that has another admin, upgrades from the previous releases on
+the same volume, password reset, and a rejected admin that fails closed and is
+retried. On every first start it checks that the container's own address accepts no
+connection until the setup marker exists.
 
 ## Local test
 

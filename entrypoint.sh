@@ -4,7 +4,11 @@
 # secrets in the container log.
 
 CONFIG_FLAG="/etc/app_configured"
-SETUP_MARKER="/app/data/.appbox_setup_done"
+DATA_DIR="/app/data"
+SETUP_MARKER="${DATA_DIR}/.appbox_setup_done"
+# In the volume from a new install's first start until its admin is confirmed
+# to be the owner's, so an interrupted setup is not taken for an older install.
+INSTALL_PENDING="${DATA_DIR}/.appbox_install_pending"
 APP_USER="1000:1000"
 LOCAL_URL="http://localhost:3001"
 READY_URL="${LOCAL_URL}/api/entry-page"
@@ -59,9 +63,10 @@ ensure_database() {
 }
 
 # Create the admin account from USERNAME and PASSWORD. Returns 0 once Uptime
-# Kuma reports a user, made now or already there, and 1 otherwise. Only
-# Uptime Kuma's needSetup answer decides that an admin exists: a refused
-# setup while it still needs one means the account was rejected.
+# Kuma reports a user and, on a new install, that user logs in with USERNAME
+# and PASSWORD. An install made before SETUP_MARKER existed keeps its admin
+# as it is. Only Uptime Kuma's needSetup answer decides that an admin exists:
+# a refused setup while it still needs one means the account was rejected.
 ensure_admin_user() {
     local attempts=30
     local i=0
@@ -70,20 +75,27 @@ ensure_admin_user() {
     while [[ "${i}" -lt "${attempts}" ]]; do
         case "$("${KUMA_ADMIN}" need-setup 2>/dev/null)" in
             false)
-                echo "Uptime Kuma already has an admin account, skipping admin creation"
-                return 0
-                ;;
-            true)
-                result=$("${KUMA_ADMIN}" setup 2>/dev/null)
-                if [[ "$("${KUMA_ADMIN}" need-setup 2>/dev/null)" == "false" ]]; then
-                    if [[ "${result}" == "ok" ]]; then
-                        echo "Admin user created successfully"
-                    else
-                        echo "Uptime Kuma has an admin account"
-                    fi
+                if [[ ! -f "${INSTALL_PENDING}" ]]; then
+                    echo "Uptime Kuma already has an admin account, skipping admin creation"
+                    return 0
+                fi
+                result=$("${KUMA_ADMIN}" login 2>/dev/null)
+                if [[ "${result}" == "ok" ]]; then
+                    echo "The admin login works"
                     return 0
                 fi
                 if [[ "${result}" == "rejected" ]]; then
+                    echo "ERROR: Uptime Kuma's admin account is not the owner's"
+                    return 1
+                fi
+                ;;
+            true)
+                result=$("${KUMA_ADMIN}" setup 2>/dev/null)
+                if [[ "${result}" == "ok" ]]; then
+                    echo "Admin user created successfully"
+                    [[ -f "${INSTALL_PENDING}" ]] || return 0
+                fi
+                if [[ "${result}" == "rejected" && "$("${KUMA_ADMIN}" need-setup 2>/dev/null)" == "true" ]]; then
                     echo "ERROR: Uptime Kuma rejected the admin account and still has no admin"
                     return 1
                 fi
@@ -123,18 +135,27 @@ fi
 # Setup runs while the callback is pending and SETUP_MARKER is missing: on a
 # fresh install, after a restart part-way through it, after a failed attempt,
 # and once on the first update of an install made before the marker existed
-# (where it only finds the existing admin). Without an admin it fails closed:
-# no marker, no callback, and the container exits so Uptime Kuma is not left
-# serving its open setup page. Docker restarts it (unless-stopped) and setup
-# runs again.
+# (where it only finds the existing admin). It listens on 127.0.0.1 only.
+# Without the owner's admin it fails closed: no marker, no callback, and the
+# container exits so Uptime Kuma is not left serving its open setup page.
+# Docker restarts it (unless-stopped) and setup runs again.
 if [[ -f "${CALLBACK_PENDING_FLAG}" && ! -f "${SETUP_MARKER}" ]]; then
     echo "Setting up Uptime Kuma..."
 
-    gosu "${APP_USER}" "$@" &
+    if [[ -f "${INSTALL_PENDING}" ]]; then
+        # An earlier attempt did not finish. Uptime Kuma cannot resume a
+        # half-created database, so start again with a new one.
+        rm -f "${DATA_DIR}"/kuma.db* "${DATA_DIR}/db-config.json"
+    elif [[ ! -e "${DATA_DIR}/kuma.db" && ! -e "${DATA_DIR}/db-config.json" ]]; then
+        touch "${INSTALL_PENDING}"
+    fi
+
+    UPTIME_KUMA_HOST=127.0.0.1 gosu "${APP_USER}" "$@" &
     APP_PID=$!
 
     if ensure_database && ensure_admin_user; then
         gosu "${APP_USER}" touch "${SETUP_MARKER}"
+        rm -f "${INSTALL_PENDING}"
     fi
 
     kill "${APP_PID}" 2>/dev/null || true

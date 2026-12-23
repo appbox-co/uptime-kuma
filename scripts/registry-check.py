@@ -4,8 +4,8 @@ import json
 import subprocess
 import sys
 
-EXPECTED = 'repo.cylo.net/uptime-kuma:2.2.1-1'
-PREVIOUS = 'repo.cylo.net/uptime-kuma:2'
+EXPECTED = 'repo.cylo.net/uptime-kuma:2.2.1-2'
+PREVIOUS = 'repo.cylo.net/uptime-kuma:2.2.1-1'
 
 
 def registry_absent(image):

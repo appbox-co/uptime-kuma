@@ -132,6 +132,8 @@ class PortProbe(threading.Thread):
         return 'ready' if has_marker(self.container) else 'early'
 
     def finish(self, *expected):
+        if not self.is_alive():
+            raise RuntimeError(self.container + ' port probe stopped early')
         self.stopping.set()
         self.join()
         if set(self.seen) != set(expected):
@@ -354,7 +356,10 @@ def main():
     # Killed during setup: the next start finishes it.
     probe = PortProbe(RUN + '-interrupted')
     interrupted = launch('interrupted', EXPECTED, volume('interrupted'), PASSWORD, '/tmp/gate-callback-interrupted.log')
+    deadline = time.monotonic() + 600
     while subprocess.run(['docker', 'exec', interrupted, 'test', '-s', '/app/data/kuma.db'], capture_output=True).returncode:
+        if time.monotonic() > deadline:
+            raise RuntimeError(interrupted + ' created no database within 600 seconds')
         time.sleep(0.1)
     command(['docker', 'kill', interrupted])
     if subprocess.run(['docker', 'cp', interrupted + ':' + INSTALL_PENDING, '-'], capture_output=True).returncode:

@@ -297,6 +297,9 @@ entrypoint_case() {
     else
         fail "entrypoint ${state} stub=${stub} codes=${codes}: exit=${rc}/${want_exit} app_started=${app_at} start=${started_at} marker=${marker}/${want_marker} pending=${pending}/${want_pending} requests=${requests}/${want_requests} setups=${setups:-0}/${want_setups} token_logged=${leaked}"
     fi
+    if [[ "${state}" == upgrade && ! -f "${work}/kuma.db" ]]; then
+        fail "entrypoint ${state} stub=${stub}: the existing database was deleted"
+    fi
     if [[ "${want_exit}" != 0 ]] && ! grep -q '^ERROR: admin setup failed' "${work}/output"; then
         fail "entrypoint ${state} stub=${stub}: no admin setup failure in the log"
     fi

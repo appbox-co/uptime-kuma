@@ -81,7 +81,7 @@ ensure_admin_user() {
                 fi
                 result=$("${KUMA_ADMIN}" login 2>/dev/null)
                 if [[ "${result}" == "ok" ]]; then
-                    echo "Admin user created successfully"
+                    echo "The admin login works"
                     return 0
                 fi
                 if [[ "${result}" == "rejected" ]]; then
@@ -91,6 +91,10 @@ ensure_admin_user() {
                 ;;
             true)
                 result=$("${KUMA_ADMIN}" setup 2>/dev/null)
+                if [[ "${result}" == "ok" ]]; then
+                    echo "Admin user created successfully"
+                    [[ -f "${INSTALL_PENDING}" ]] || return 0
+                fi
                 if [[ "${result}" == "rejected" && "$("${KUMA_ADMIN}" need-setup 2>/dev/null)" == "true" ]]; then
                     echo "ERROR: Uptime Kuma rejected the admin account and still has no admin"
                     return 1

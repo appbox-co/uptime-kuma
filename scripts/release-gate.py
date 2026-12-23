@@ -291,7 +291,8 @@ def upgrade(previous):
     command(['docker', 'stop', '-t', '30', old], timeout=STOP_TIMEOUT)
     log = '/tmp/gate-callback-upgrade.log'
     probe = PortProbe(RUN + '-upgrade-' + tag)
-    upgraded = launch('upgrade-' + tag, EXPECTED, data, BASELINE_PASSWORD, log)
+    # Another password in the environment: only the old database accepts the old one.
+    upgraded = launch('upgrade-' + tag, EXPECTED, data, PASSWORD, log)
     wait_ready(upgraded, BASELINE_PASSWORD)
     probe.finish('closed', 'ready')
     logs = subprocess.run(['docker', 'logs', upgraded], capture_output=True, text=True)

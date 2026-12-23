@@ -9,10 +9,14 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 
-EXPECTED = 'repo.cylo.net/uptime-kuma:2.2.1-1'
-PREVIOUS = 'repo.cylo.net/uptime-kuma:2'
+EXPECTED = 'repo.cylo.net/uptime-kuma:2.2.1-2'
+# The releases that instances run. "2" writes no setup marker.
+PREVIOUS = ['repo.cylo.net/uptime-kuma:2.2.1-1', 'repo.cylo.net/uptime-kuma:2']
 KUMA_VERSION = '2.2.1'
 RUN = 'uptime-kuma-release-' + secrets.token_hex(6)
 LABEL = 'appbox.release-gate=' + RUN
@@ -21,7 +25,7 @@ JOB = os.environ.get('CYLO_JOB', '')
 JOB_LABELS = ['--label', 'cylo.job=' + JOB] if re.fullmatch(r'[A-Za-z0-9]{1,32}', JOB) else []
 USERNAME = 'gateadmin'
 # complexPassword allows " \ ' and $; the fresh install must cope with them.
-PASSWORD = secrets.token_urlsafe(24) + '"\\\'$!aA1'
+PASSWORD = secrets.token_urlsafe(24) + ' "\\\'$!aA1'
 # The previous image's moduser and setup are not under test, so the upgrade
 # baseline uses a URL-safe password.
 BASELINE_PASSWORD = secrets.token_urlsafe(24) + '!aA1'
@@ -30,6 +34,7 @@ CALLBACK_PORT = '18080'
 CALLBACK_TOKEN = secrets.token_hex(20)
 CALLBACK_INSTANCE = 'gate' + secrets.token_hex(4)
 MARKER = '/app/data/.appbox_setup_done'
+INSTALL_PENDING = '/app/data/.appbox_install_pending'
 # Mock Appbox API inside the candidate container: logs each installed
 # callback's path and X-Cylo-Callback-Token, answers 200.
 CALLBACK_MOCK = r'''
@@ -97,6 +102,66 @@ def failure_diagnostics():
 atexit.register(cleanup)
 
 
+class SetupProbe(threading.Thread):
+    """Asks a container's own address, the one the Appbox proxy connects to,
+    over and over whether Uptime Kuma's setup is open.
+
+    seen counts the answers: "closed" (nothing listens), "open" (the database
+    or admin setup page), "done" (it has an admin) and "busy" (no clear answer).
+    """
+
+    def __init__(self, name):
+        super().__init__(daemon=True)
+        self.name_, self.seen, self.stopping = name, {}, threading.Event()
+        self.start()
+
+    def run(self):
+        while not self.stopping.is_set():
+            answer = self.ask()
+            self.seen[answer] = self.seen.get(answer, 0) + 1
+            time.sleep(0.02)
+
+    def ask(self):
+        ip = subprocess.run(['docker', 'inspect', '--format', '{{.NetworkSettings.Networks.bridge.IPAddress}}',
+                             self.name_], capture_output=True, text=True).stdout.strip()
+        if not ip or ip == 'invalid IP':
+            return 'closed'
+        self.base = 'http://' + ip + ':3001'
+        try:
+            if 'setup-database' in self.http('/api/entry-page'):
+                return 'open'
+            # needSetup over socket.io's polling transport: open a session,
+            # join the default namespace, emit, and read until the reply.
+            session = '/socket.io/?EIO=4&transport=polling'
+            session += '&sid=' + json.loads(self.http(session)[1:])['sid']
+            self.http(session, b'40')
+            self.http(session, b'420["needSetup"]')
+            for _ in range(5):
+                reply = re.search(r'430\[(true|false)\]', self.http(session))
+                if reply:
+                    return 'open' if reply.group(1) == 'true' else 'done'
+            return 'busy'
+        except urllib.error.HTTPError:
+            return 'busy'
+        except urllib.error.URLError as error:
+            return 'closed' if isinstance(error.reason, ConnectionRefusedError) else 'busy'
+        except OSError:
+            return 'busy'
+
+    def http(self, path, data=None):
+        request = urllib.request.Request(self.base + path, data=data, headers={'Content-Type': 'text/plain'})
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return response.read().decode()
+
+    def finish(self, *expected):
+        self.stopping.set()
+        self.join()
+        if 'closed' not in self.seen or not set(expected) <= set(self.seen) or (
+                'open' in self.seen) != ('open' in expected):
+            raise RuntimeError(self.name_ + ' setup probe saw ' + str(self.seen) + ', expected ' + str(expected))
+        print('PASS setup probe ' + self.name_[len(RUN) + 1:] + ': ' + str(self.seen), flush=True)
+
+
 def volume(phase):
     name = RUN + '-' + phase + '-data'
     command(['docker', 'volume', 'create', '--label', LABEL] + JOB_LABELS + [name])
@@ -104,14 +169,14 @@ def volume(phase):
     return name
 
 
-def launch(phase, image, data, password, callback_log=None):
+def launch(phase, image, data, password, callback_log=None, username=USERNAME):
     # Candidate phases send the installed callback to a mock API inside the
     # container. The previous image posts to the live API in a loop, so its
     # callback stays disabled.
     name = RUN + '-' + phase
     containers.append(name)
     args = ['docker', 'run', '-d', '--platform', 'linux/amd64', '--name', name, '--label', LABEL] + JOB_LABELS + [
-            '--memory', '1g', '-p', '127.0.0.1::3001', '-e', 'USERNAME=' + USERNAME, '-e', 'PASSWORD',
+            '--memory', '1g', '-p', '127.0.0.1::3001', '-e', 'USERNAME=' + username, '-e', 'PASSWORD',
             '-e', 'UPTIME_KUMA_HOST=0.0.0.0', '-e', 'UPTIME_KUMA_PORT=3001', '-e', 'VIRTUAL_PORT=3001',
             '-v', data + ':/app/data']
     if callback_log:
@@ -201,7 +266,8 @@ def has_marker(name_or_volume, is_volume=False):
 def secrets_absent_from_log(name):
     p = subprocess.run(['docker', 'logs', name], capture_output=True, text=True)
     output = p.stdout + p.stderr
-    if any(secret in output for secret in (PASSWORD, BASELINE_PASSWORD, CALLBACK_TOKEN)):
+    # The first characters are letters and digits, so escaping cannot hide them.
+    if any(secret[:20] in output for secret in (PASSWORD, BASELINE_PASSWORD, CALLBACK_TOKEN)):
         raise RuntimeError('A credential appeared in the container log')
 
 
@@ -230,6 +296,40 @@ def wait_exit(name, failures):
     raise RuntimeError(name + ' did not fail closed within 600 seconds')
 
 
+def upgrade(previous):
+    # The first start of the new image on a volume that the previous one used.
+    # An install without a setup marker keeps its admin and gets the marker.
+    tag = previous.rsplit(':', 1)[1]
+    command(['docker', 'pull', previous], timeout=900)
+    old_id = command(['docker', 'image', 'inspect', '--format', '{{index .RepoDigests 0}}', previous])
+    print('Previous image: ' + old_id, flush=True)
+    data = volume('upgrade-' + tag)
+    probe = SetupProbe(RUN + '-baseline-' + tag)
+    old = launch('baseline-' + tag, old_id, data, BASELINE_PASSWORD)
+    wait_ready(old, BASELINE_PASSWORD, candidate=False)
+    time.sleep(5)
+    probe.finish('closed', 'open', 'done')   # the control for the probe
+    command(['docker', 'stop', '-t', '30', old], timeout=STOP_TIMEOUT)
+    marked = has_marker(data, is_volume=True)
+    log = '/tmp/gate-callback-upgrade.log'
+    probe = SetupProbe(RUN + '-upgrade-' + tag)
+    upgraded = launch('upgrade-' + tag, EXPECTED, data, BASELINE_PASSWORD, log)
+    wait_ready(upgraded, BASELINE_PASSWORD)
+    probe.finish('closed', 'done')
+    logs = subprocess.run(['docker', 'logs', upgraded], capture_output=True, text=True)
+    message = 'Existing setup found' if marked else 'Uptime Kuma already has an admin account'
+    if message not in logs.stdout + logs.stderr:
+        raise RuntimeError('Upgrade did not recognise the existing admin')
+    if not has_marker(upgraded):
+        raise RuntimeError('Setup marker missing after the upgrade')
+    expect_callbacks(upgraded, log, 1)
+    verify_runtime(upgraded)
+    secrets_absent_from_log(upgraded)
+    print('PASS ' + tag + ' to ' + EXPECTED.rsplit(':', 1)[1] +
+          ' upgrade: existing admin kept, setup marker, login works, exactly one callback', flush=True)
+    return upgraded
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] != EXPECTED:
         raise RuntimeError('Unexpected image reference')
@@ -241,18 +341,18 @@ def main():
         print(result.stdout[-3000:], file=sys.stderr, flush=True)
         raise RuntimeError('tests/test-installed-callback.sh failed')
     print('PASS tests/test-installed-callback.sh', flush=True)
-    command(['docker', 'pull', PREVIOUS], timeout=900)
-    old_id = command(['docker', 'image', 'inspect', '--format', '{{index .RepoDigests 0}}', PREVIOUS])
-    print('Previous image: ' + old_id, flush=True)
 
-    # Fresh install with a password containing " \ ' and $.
-    fresh = launch('fresh', EXPECTED, volume('fresh'), PASSWORD, '/tmp/gate-callback-fresh.log')
+    # Fresh install with a password containing " \ ' $ and a space.
+    fresh_data = volume('fresh')
+    probe = SetupProbe(RUN + '-fresh')
+    fresh = launch('fresh', EXPECTED, fresh_data, PASSWORD, '/tmp/gate-callback-fresh.log')
     wait_ready(fresh, PASSWORD)
+    probe.finish('closed', 'done')
     if not has_marker(fresh):
         raise RuntimeError('Setup marker missing after a fresh install')
     expect_callbacks(fresh, '/tmp/gate-callback-fresh.log', 1)
     verify_runtime(fresh)
-    print('PASS fresh install: admin password with " \\ \' and $ logs in, setup marker, exactly one installed callback', flush=True)
+    print('PASS fresh install: admin password with " \\ \' $ and a space logs in, setup marker, exactly one installed callback', flush=True)
 
     command(['docker', 'restart', '-t', '30', fresh], timeout=STOP_TIMEOUT)
     start_callback_mock(fresh, '/tmp/gate-callback-restart.log')
@@ -262,27 +362,35 @@ def main():
     print('PASS restart: login works, no second callback, no credentials in the log', flush=True)
     command(['docker', 'stop', '-t', '30', fresh], timeout=STOP_TIMEOUT)
 
-    # Upgrade from the current default on the same volume. The previous image
-    # writes no setup marker, so the candidate checks for the existing admin
-    # once and marks it without creating another.
-    data = volume('upgrade')
-    old = launch('baseline', old_id, data, BASELINE_PASSWORD)
-    wait_ready(old, BASELINE_PASSWORD, candidate=False)
-    command(['docker', 'stop', '-t', '30', old], timeout=STOP_TIMEOUT)
-    if has_marker(data, is_volume=True):
-        raise RuntimeError('The previous image wrote a setup marker')
-    upgraded = launch('upgrade', EXPECTED, data, BASELINE_PASSWORD, '/tmp/gate-callback-upgrade.log')
-    wait_ready(upgraded, BASELINE_PASSWORD)
-    logs = subprocess.run(['docker', 'logs', upgraded], capture_output=True, text=True)
-    if 'Uptime Kuma already has an admin account' not in logs.stdout + logs.stderr:
-        raise RuntimeError('Upgrade did not recognise the existing admin')
-    if not has_marker(upgraded):
-        raise RuntimeError('Setup marker missing after the upgrade')
-    expect_callbacks(upgraded, '/tmp/gate-callback-upgrade.log', 1)
-    verify_runtime(upgraded)
-    secrets_absent_from_log(upgraded)
-    print('PASS ' + PREVIOUS.rsplit(':', 1)[1] + ' to ' + EXPECTED.rsplit(':', 1)[1] +
-          ' upgrade: existing admin kept and marked, login works, exactly one callback', flush=True)
+    # The same volume as an install that has not finished, with another owner:
+    # its admin must not be taken for the owner's.
+    command(['docker', 'run', '--rm', '--label', LABEL] + JOB_LABELS + ['-v', fresh_data + ':/app/data',
+             '--entrypoint', 'sh', EXPECTED, '-c', 'rm ' + MARKER + ' && touch ' + INSTALL_PENDING])
+    probe = SetupProbe(RUN + '-other')
+    other = launch('other', EXPECTED, fresh_data, PASSWORD, '/tmp/gate-callback-other.log', username='someoneelse')
+    wait_exit(other, 1)
+    probe.finish('closed')
+    if has_marker(fresh_data, is_volume=True) or callbacks(other, '/tmp/gate-callback-other.log'):
+        raise RuntimeError("Another owner's admin finished the install")
+    print("PASS another owner's admin on a new install: container exited 1, no marker, no callback", flush=True)
+
+    # Killed during setup: the next start finishes it.
+    probe = SetupProbe(RUN + '-interrupted')
+    interrupted = launch('interrupted', EXPECTED, volume('interrupted'), PASSWORD, '/tmp/gate-callback-interrupted.log')
+    while subprocess.run(['docker', 'exec', interrupted, 'test', '-s', '/app/data/kuma.db'], capture_output=True).returncode:
+        time.sleep(0.1)
+    command(['docker', 'kill', interrupted])
+    if subprocess.run(['docker', 'cp', interrupted + ':' + INSTALL_PENDING, '-'], capture_output=True).returncode:
+        raise RuntimeError('Setup finished before the container was killed')
+    command(['docker', 'start', interrupted])
+    start_callback_mock(interrupted, '/tmp/gate-callback-interrupted.log')
+    wait_ready(interrupted, PASSWORD)
+    probe.finish('closed', 'done')
+    expect_callbacks(interrupted, '/tmp/gate-callback-interrupted.log', 1)
+    secrets_absent_from_log(interrupted)
+    print('PASS setup killed part-way: the next start finishes it, login works, exactly one callback', flush=True)
+
+    upgraded = [upgrade(previous) for previous in PREVIOUS][0]
 
     new_password = secrets.token_urlsafe(24) + '"\\\'$!bB2'
     command(['docker', 'exec', upgraded, '/moduser.sh', new_password], timeout=300)
@@ -295,6 +403,7 @@ def main():
     # retry on the next start, and a container re-created on the same volume
     # with valid details finishes it.
     data = volume('rejected')
+    probe = SetupProbe(RUN + '-rejected')
     rejected = launch('rejected', EXPECTED, data, WEAK_PASSWORD, '/tmp/gate-callback-rejected.log')
     wait_exit(rejected, 1)
     if has_marker(data, is_volume=True):
@@ -306,6 +415,7 @@ def main():
     print('PASS rejected admin: container exited 1, no marker, no callback, pending flag kept', flush=True)
     command(['docker', 'start', rejected])
     wait_exit(rejected, 2)
+    probe.finish('closed')
     if has_marker(data, is_volume=True):
         raise RuntimeError('Setup marker written after a second rejected attempt')
     secrets_absent_from_log(rejected)

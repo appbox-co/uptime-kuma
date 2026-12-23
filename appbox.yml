@@ -27,9 +27,8 @@ app:
 
 image:
   name: "uptime-kuma"
-  version: "2.2.1-1"
-  tag: "2.2.1-1"
-  digest: "repo.cylo.net/uptime-kuma@sha256:ddb56d14648869c3e73410fa4ff3bb8f69fd699aa17cd6fbdedff3e96d1ed491"
+  version: "2.2.1-2"
+  tag: "2.2.1-2"
 
 container:
   cmd: null

@@ -10,8 +10,8 @@
 #   - its admin setup (run against a stub appbox-kuma-admin) creates the admin
 #     on a fresh install, only marks an existing admin on the first update,
 #     retries after a restart part-way through, and fails closed when Uptime
-#     Kuma rejects the account or never answers: exit 1, no setup marker, no
-#     callback, pending flag kept.
+#     Kuma rejects the account, never answers or has another admin on a new
+#     install: exit 1, no setup marker, no callback, pending flag kept.
 #
 # Usage: tests/test-installed-callback.sh
 set -u
@@ -190,6 +190,7 @@ entrypoint="${repo_root}/entrypoint.sh"
 #   fresh       no user; setup succeeds and needSetup turns false
 #   rejected    no user; setup is refused
 #   down        Uptime Kuma never answers
+# USERNAME and PASSWORD log in only to the admin that "fresh" created.
 # Each call is logged to $KUMA_STUB_LOG.
 kuma_stub='#!/bin/bash
 echo "$1" >>"${KUMA_STUB_LOG}"
@@ -198,6 +199,8 @@ case "${KUMA_STUB}:$1" in
     admin:need-setup) echo false ;;
     fresh:need-setup) [[ -f "${state}" ]] && echo false || echo true ;;
     fresh:setup) touch "${state}"; echo ok ;;
+    fresh:login) echo ok ;;
+    admin:login) echo rejected ;;
     rejected:need-setup) echo true ;;
     rejected:setup) echo rejected ;;
     *) exit 1 ;;
@@ -218,12 +221,13 @@ entrypoint_case() {
     printf '%s\n' "${kuma_stub}" >"${work}/kuma-admin"
     chmod +x "${work}/kuma-admin"
     sed -e "s|^CONFIG_FLAG=.*|CONFIG_FLAG=\"${work}/app_configured\"|" \
+        -e "s|^DATA_DIR=.*|DATA_DIR=\"${work}\"|" \
         -e "s|^SETUP_MARKER=.*|SETUP_MARKER=\"${work}/setup_done\"|" \
         -e "s|^LOCAL_URL=.*|LOCAL_URL=\"http://127.0.0.1:${port}\"|" \
         -e "s|^CALLBACK_PENDING_FLAG=.*|CALLBACK_PENDING_FLAG=\"${work}/callback_pending\"|" \
         -e "s|^CALLBACK_HELPER=.*|CALLBACK_HELPER=\"${helper}\"|" \
         -e "s|^KUMA_ADMIN=.*|KUMA_ADMIN=\"${work}/kuma-admin\"|" \
-        -e 's|^\([[:space:]]*\)gosu "${APP_USER}" "$@" &$|\1"$@" \&|' \
+        -e 's|gosu "${APP_USER}" "$@" &$|"$@" \&|' \
         -e 's|gosu "${APP_USER}" touch|touch|' \
         -e 's|^\([[:space:]]*\)sleep 2$|\1sleep 0.05|' \
         -e 's|^exec gosu "${APP_USER}" "$@"$|exec "$@"|' \
@@ -301,6 +305,7 @@ entrypoint_case() {
 
 entrypoint_case fresh fresh 200 0 1 1
 entrypoint_case fresh rejected 200 1 0 1
+entrypoint_case fresh admin 200 1 0 0
 entrypoint_case fresh down 200 1 0 0
 entrypoint_case upgrade admin 200 0 1 0
 entrypoint_case upgrade admin 401 0 1 0

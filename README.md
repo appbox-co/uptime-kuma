@@ -51,8 +51,8 @@ For local development, set `SKIP_APPBOX_CALLBACK=1` to skip the callback.
 special-character password, restart, a killed setup that finishes on the next start,
 an unfinished install that has another admin, upgrades from the previous releases on
 the same volume, password reset, and a rejected admin that fails closed and is
-retried. On every first start it asks the container's own address whether setup is
-open.
+retried. On every first start it checks that the container's own address accepts no
+connection until the setup marker exists.
 
 ## Local test
 
